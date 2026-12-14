@@ -4,14 +4,15 @@ import type { Paste } from "./types";
 const PREFIX = "rawedits:paste:";
 const MAX_CONTENT = 200_000;
 
-const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_REST_URL!,
-  token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-});
+// Vercel's Upstash integration provides these names:
+const url = process.env.KV_REST_API_URL || process.env.REDIS_URL || process.env.UPSTASH_REDIS_REST_URL;
+const token = process.env.KV_REST_API_TOKEN || process.env.KV_REST_API_READ_ONLY_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+
+const redis = new Redis({ url: url!, token: token! });
 
 function ensureRedis() {
-  if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
-    throw new Error("Upstash Redis not configured. Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN.");
+  if (!url || !token) {
+    throw new Error("Upstash Redis not configured. Expected KV_REST_API_URL/REDIS_URL and KV_REST_API_TOKEN.");
   }
 }
 
