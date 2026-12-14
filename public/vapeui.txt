@@ -1,0 +1,8 @@
+-- Vape UI Script
+-- Paste your Vape UI Lua code here
+
+print("Vape UI loaded")
+
+-- Example:
+-- local VapeUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/.../VapeUI.lua"))()
+-- VapeUI:Init()

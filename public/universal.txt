@@ -1,0 +1,7 @@
+-- Universal Script
+-- Paste your universal Lua code here
+
+print("Universal loaded")
+
+-- Example:
+-- loadstring(game:HttpGet("https://raw.githubusercontent.com/.../Universal.lua"))()
