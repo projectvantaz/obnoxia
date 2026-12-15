@@ -1,0 +1,1524 @@
+--[[
+	obnoxia.lol — Free Loader (Universal) — v2.3
+	=====================================================
+
+	Changelog:
+		• v2.3: Added Survive Zombie Arena (114204398207377) to
+		  Config.SupportedGames + Config.GameScripts.
+		• v2.2: Added game-specific script loading (Config.GameScripts).
+		  Spray Paint registered under 131642283067938.
+		• v2.1: Widgets return plain Lua controllers; focus manager operates
+		  on controllers; keyboard Enter activates; close button wired;
+		  confirm screen defaults focus to LOAD.
+		• v2.0: Ripple, focus rings, tab nav, determinate loading, resilient
+		  game detection, responsive scaling, reactive store, connection bag.
+]]
+
+--============================================================================
+-- Services & environment
+--============================================================================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+local LocalPlayer = Players.LocalPlayer
+local ENV = (type(getgenv) == "function" and getgenv()) or _G
+
+--============================================================================
+-- Module: Config
+--============================================================================
+local Config = {}
+
+Config.Debug = false
+Config.Brand = "obnoxia.lol"
+Config.Version = "free"
+Config.VersionTag = "FREE"
+Config.BuildTag = "v2.3"
+
+Config.SettingsFolder = "obnoxia"
+Config.SettingsFile = "obnoxia/settings.txt"
+
+Config.Timing = {
+	Welcome = 1.9,
+	Greeting = 1.5,
+	Slide = 0.42,
+	Card = 0.5,
+	Hover = 0.15,
+	Press = 0.08,
+	Ripple = 0.6,
+	Focus = 0.15,
+	LoadingMin = 1.35,
+}
+
+Config.NameRule = { Min = 1, Max = 24 }
+
+Config.Detection = { Timeout = 6, RetryDelay = 0.8, MaxRetries = 2 }
+
+Config.Fonts = {
+	Title = Enum.Font.GothamBold,
+	Medium = Enum.Font.GothamMedium,
+	Body = Enum.Font.Gotham,
+	Mono = Enum.Font.Code,
+}
+
+Config.Theme = {
+	Backdrop = Color3.fromRGB(8, 8, 9),
+	Card = Color3.fromRGB(15, 15, 17),
+	Surface = Color3.fromRGB(22, 22, 25),
+	SurfaceHover = Color3.fromRGB(28, 28, 33),
+	SurfacePress = Color3.fromRGB(34, 34, 40),
+	Border = Color3.fromRGB(37, 37, 42),
+	BorderFocus = Color3.fromRGB(64, 64, 72),
+	TextPrimary = Color3.fromRGB(244, 244, 246),
+	TextSecondary = Color3.fromRGB(150, 150, 158),
+	TextMuted = Color3.fromRGB(92, 92, 100),
+	Accent = Color3.fromRGB(237, 237, 241),
+	AccentHover = Color3.fromRGB(214, 214, 221),
+	AccentPress = Color3.fromRGB(196, 196, 204),
+	AccentText = Color3.fromRGB(12, 12, 14),
+	Track = Color3.fromRGB(46, 46, 53),
+	TrackKnob = Color3.fromRGB(168, 168, 176),
+	TrackOn = Color3.fromRGB(233, 233, 238),
+	TrackOnKnob = Color3.fromRGB(14, 14, 17),
+	Error = Color3.fromRGB(226, 122, 122),
+	Success = Color3.fromRGB(122, 210, 156),
+	Warning = Color3.fromRGB(232, 200, 122),
+	Focus = Color3.fromRGB(170, 170, 220),
+	Ripple = Color3.fromRGB(255, 255, 255),
+}
+
+Config.Accessibility = {
+	MinTouchTarget = 42,
+	FocusThickness = 2,
+	ReducedMotion = false,
+}
+
+Config.SupportedGames = {
+	[131642283067938] = {
+		name = "Spray Paint",
+	},
+	[114204398207377] = {
+		name = "Survive Zombie Arena",
+	},
+	[97682965983593] = {
+		name = "Larp To Millionare",
+	},
+}
+
+-- Where to fetch the game-specific script from. Keyed by placeId, same key
+-- as SupportedGames. If a game has an entry here, Universal.run() will
+-- download and execute it after the loading screen completes.
+Config.GameScripts = {
+	[131642283067938] = "https://raw.githubusercontent.com/projectvantaz/obnoxialoader/refs/heads/main/spraypaint",
+	[114204398207377] = "https://raw.githubusercontent.com/projectvantaz/obnoxialoader/refs/heads/main/sza",
+	[97682965983593] = "https://raw.githubusercontent.com/projectvantaz/obnoxialoader/refs/heads/main/ltm",
+}
+
+--============================================================================
+-- Module: Util
+--============================================================================
+local Util = {}
+local TWEEN_CACHE = {}
+
+function Util.tweenInfo(duration, style, direction)
+	local key = string.format("%s|%s|%s", tostring(duration), tostring(style), tostring(direction))
+	local cached = TWEEN_CACHE[key]
+	if not cached then
+		cached = TweenInfo.new(duration, style or Enum.EasingStyle.Quad, direction or Enum.EasingDirection.Out)
+		TWEEN_CACHE[key] = cached
+	end
+	return cached
+end
+
+function Util.create(className, props, children)
+	local inst = Instance.new(className)
+	if props then
+		for key, value in pairs(props) do
+			if key ~= "Parent" then
+				pcall(function() inst[key] = value end)
+			end
+		end
+	end
+	if children then
+		for _, child in ipairs(children) do child.Parent = inst end
+	end
+	if props and props.Parent then inst.Parent = props.Parent end
+	return inst
+end
+
+function Util.corner(inst, radius)
+	Util.create("UICorner", { CornerRadius = UDim.new(0, radius or 10), Parent = inst })
+	return inst
+end
+
+function Util.stroke(inst, color, thickness, transparency)
+	return Util.create("UIStroke", {
+		Color = color,
+		Thickness = thickness or 1,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = inst,
+	})
+end
+
+function Util.padding(inst, top, right, bottom, left)
+	local t = top or 0
+	local r = right or t
+	local b = bottom or t
+	local l = left or r
+	Util.create("UIPadding", {
+		PaddingTop = UDim.new(0, t),
+		PaddingRight = UDim.new(0, r),
+		PaddingBottom = UDim.new(0, b),
+		PaddingLeft = UDim.new(0, l),
+		Parent = inst,
+	})
+	return inst
+end
+
+function Util.tween(inst, duration, props, style, direction)
+	local info = Util.tweenInfo(duration, style, direction)
+	local tw = TweenService:Create(inst, info, props)
+	tw:Play()
+	return tw
+end
+
+function Util.sanitizeName(raw)
+	return (raw or ""):gsub("[\r\n\t]", " "):gsub("%s+$", ""):gsub("^%s+", "")
+end
+
+function Util.makeConnectionBag()
+	local bag = { _items = {} }
+	function bag:add(conn)
+		if conn then table.insert(self._items, conn) end
+		return conn
+	end
+	function bag:clear()
+		for _, c in ipairs(self._items) do
+			pcall(function() c:Disconnect() end)
+		end
+		self._items = {}
+	end
+	return bag
+end
+
+function Util.log(...)
+	if Config.Debug then print("[obnoxia]", ...) end
+end
+
+--============================================================================
+-- Module: Store
+--============================================================================
+local Store = {}
+Store.__index = Store
+
+function Store.new(initial)
+	local self = setmetatable({ _state = {}, _listeners = {} }, Store)
+	for k, v in pairs(initial or {}) do self._state[k] = v end
+	return self
+end
+
+function Store:get(key) return self._state[key] end
+
+function Store:set(key, value)
+	if self._state[key] == value then return end
+	local old = self._state[key]
+	self._state[key] = value
+	self:_notify(key, value, old)
+end
+
+function Store:patch(partial)
+	for k, v in pairs(partial) do self:set(k, v) end
+end
+
+function Store:subscribe(key, cb)
+	local entry = { key = key, cb = cb }
+	table.insert(self._listeners, entry)
+	return function()
+		for i, l in ipairs(self._listeners) do
+			if l == entry then table.remove(self._listeners, i); return end
+		end
+	end
+end
+
+function Store:_notify(key, value, old)
+	for _, l in ipairs(self._listeners) do
+		if l.key == nil or l.key == key then
+			local ok, err = pcall(l.cb, value, old)
+			if not ok then Util.log("listener error:", err) end
+		end
+	end
+end
+
+--============================================================================
+-- Module: Persistence
+--============================================================================
+local Persistence = {}
+
+local function supportsFiles()
+	return type(writefile) == "function"
+		and type(readfile) == "function"
+		and type(isfile) == "function"
+end
+
+function Persistence.load()
+	local data = { name = "", streamer = false }
+	if not supportsFiles() then return data end
+	local ok, contents = pcall(readfile, Config.SettingsFile)
+	if not ok or type(contents) ~= "string" then return data end
+	for line in contents:gmatch("[^\r\n]+") do
+		local key, value = line:match("^(%w+)=(.*)$")
+		if key == "name" then
+			data.name = Util.sanitizeName(value)
+			if #data.name > Config.NameRule.Max then
+				data.name = data.name:sub(1, Config.NameRule.Max)
+			end
+		elseif key == "streamer" then
+			data.streamer = (value == "1" or value == "true")
+		end
+	end
+	return data
+end
+
+function Persistence.save(data)
+	if not supportsFiles() then return false end
+	local name = Util.sanitizeName(tostring(data.name or "")):gsub("=", " ")
+	local payload = string.format("name=%s\nstreamer=%s\n", name, data.streamer and "1" or "0")
+	return pcall(function()
+		if type(makefolder) == "function" and type(isfolder) == "function"
+			and not isfolder(Config.SettingsFolder) then
+			makefolder(Config.SettingsFolder)
+		end
+		writefile(Config.SettingsFile, payload)
+	end)
+end
+
+--============================================================================
+-- Module: GameDetector
+--============================================================================
+local GameDetector = {}
+
+local function httpGetWithTimeout(url, timeout)
+	local result, err, done = nil, nil, false
+	task.spawn(function()
+		local ok, body = pcall(function() return game:HttpGet(url) end)
+		if ok then result = body else err = body end
+		done = true
+	end)
+	local start = os.clock()
+	while not done and os.clock() - start < timeout do task.wait(0.05) end
+	if not done then return nil, "timeout" end
+	return result, err
+end
+
+local function detectOnce()
+	local info = {
+		placeId = game.PlaceId,
+		universeId = game.GameId,
+		name = nil,
+		resolved = false,
+	}
+	local ok, product = pcall(function()
+		return MarketplaceService:GetProductInfo(info.placeId, Enum.InfoType.Asset)
+	end)
+	if ok and type(product) == "table" and type(product.Name) == "string" and #product.Name > 0 then
+		info.name = product.Name
+		info.resolved = true
+		return info
+	end
+	if type(game.HttpGet) == "function" then
+		local body = httpGetWithTimeout(
+			"https://games.roblox.com/v1/games?universeIds=" .. tostring(info.universeId),
+			Config.Detection.Timeout
+		)
+		if type(body) == "string" then
+			local found = body:match('"name":"(.-)"')
+			if found and #found > 0 then
+				info.name = found
+				info.resolved = true
+				return info
+			end
+		end
+	end
+	info.name = "Unknown experience"
+	return info
+end
+
+function GameDetector.detect()
+	local last
+	for attempt = 1, Config.Detection.MaxRetries do
+		local ok, result = pcall(detectOnce)
+		if ok and type(result) == "table" then
+			last = result
+			if result.resolved then return result end
+		end
+		if attempt < Config.Detection.MaxRetries then
+			task.wait(Config.Detection.RetryDelay)
+		end
+	end
+	return last or {
+		placeId = game.PlaceId,
+		universeId = game.GameId,
+		name = "Unknown experience",
+		resolved = false,
+	}
+end
+
+function GameDetector.resolve(ctx)
+	if not ctx.game then return nil end
+	return Config.SupportedGames[ctx.game.placeId] or nil
+end
+
+--============================================================================
+-- Module: Universal
+--============================================================================
+local Universal = {}
+
+-- Fetch a Lua source string with a bounded timeout.
+local function fetchSource(url, timeoutSec)
+	timeoutSec = timeoutSec or 15
+	local result, err, done = nil, nil, false
+	task.spawn(function()
+		local ok, body = pcall(function() return game:HttpGet(url, true) end)
+		if ok and type(body) == "string" then
+			result = body
+		else
+			err = tostring(body)
+		end
+		done = true
+	end)
+	local start = os.clock()
+	while not done and os.clock() - start < timeoutSec do task.wait(0.05) end
+	if not done then return nil, "timeout" end
+	if err then return nil, err end
+	return result, nil
+end
+
+-- Compile + run a source string.
+local function runSource(source, label)
+	if type(loadstring) ~= "function" then
+		return false, "executor does not expose loadstring()"
+	end
+	local fn, compileErr = loadstring(source)
+	if not fn then
+		return false, "compile error: " .. tostring(compileErr)
+	end
+	local ok, runtimeErr = pcall(fn)
+	if not ok then
+		return false, "runtime error: " .. tostring(runtimeErr)
+	end
+	Util.log("game script executed: " .. tostring(label))
+	return true, nil
+end
+
+function Universal.run(context)
+	local state = {
+		brand = Config.Brand,
+		version = Config.Version,
+		user = context.streamer and "[redacted]" or context.name,
+		streamer = context.streamer == true,
+		loadedAt = (type(os.time) == "function" and os.time()) or tick(),
+		game = nil,
+	}
+	if context.game then
+		state.game = {
+			placeId = context.game.placeId,
+			universeId = context.game.universeId,
+			name = context.game.name,
+		}
+	end
+	ENV.obnoxia = state
+	Util.log(string.format("universal script loaded for %s", tostring(state.user)))
+	if state.game then
+		Util.log(string.format("experience: %s (place %s)",
+			tostring(state.game.name), tostring(state.game.placeId)))
+	end
+
+	local placeId = context.game and context.game.placeId
+	local scriptUrl = placeId and Config.GameScripts and Config.GameScripts[placeId]
+	local summary = string.format(
+		"Universal environment ready.%s",
+		context.streamer and "" or (" Welcome, " .. tostring(context.name or "user") .. ".")
+	)
+
+	if scriptUrl then
+		summary = "Launching game script..."
+		task.spawn(function()
+			task.wait(0.15)
+			local src, fetchErr = fetchSource(scriptUrl)
+			if not src then
+				warn("[obnoxia] game script fetch failed:", fetchErr)
+				return
+			end
+			local ok, runErr = runSource(src, scriptUrl)
+			if not ok then
+				warn("[obnoxia] game script failed:", runErr)
+			end
+		end)
+	end
+
+	return {
+		state = state,
+		summary = summary,
+	}
+end
+
+--============================================================================
+-- Module: Ui
+--============================================================================
+local Ui = {}
+
+function Ui.label(parent, opts)
+	return Util.create("TextLabel", {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = opts.size or UDim2.new(1, 0, 0, 16),
+		Position = opts.position or UDim2.new(0, 0, 0, 0),
+		AnchorPoint = opts.anchor or Vector2.new(0, 0),
+		Font = opts.font or Config.Fonts.Body,
+		Text = opts.text or "",
+		TextSize = opts.textSize or 14,
+		TextColor3 = opts.color or Config.Theme.TextPrimary,
+		TextXAlignment = opts.xAlign or Enum.TextXAlignment.Left,
+		TextYAlignment = opts.yAlign or Enum.TextYAlignment.Center,
+		TextWrapped = opts.wrapped or false,
+		TextTruncate = opts.truncate or Enum.TextTruncate.None,
+		TextTransparency = opts.transparency or 0,
+		Parent = parent,
+	})
+end
+
+local function attachRipple(button, color)
+	button.ClipsDescendants = true
+	return button.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local ripple = Util.create("Frame", {
+			BackgroundColor3 = color or Config.Theme.Ripple,
+			BackgroundTransparency = 0.82,
+			BorderSizePixel = 0,
+			Size = UDim2.new(0, 0, 0, 0),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			ZIndex = 0,
+			Parent = button,
+		})
+		Util.corner(ripple, 1000)
+		local relX = input.Position.X - button.AbsolutePosition.X
+		local relY = input.Position.Y - button.AbsolutePosition.Y
+		ripple.Position = UDim2.new(0, relX, 0, relY)
+		local maxDim = math.max(button.AbsoluteSize.X, button.AbsoluteSize.Y) * 2.2
+		local tw = TweenService:Create(
+			ripple,
+			Util.tweenInfo(Config.Timing.Ripple, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+			{ Size = UDim2.new(0, maxDim, 0, maxDim), BackgroundTransparency = 1 }
+		)
+		tw:Play()
+		tw.Completed:Connect(function()
+			if ripple.Parent then ripple:Destroy() end
+		end)
+	end)
+end
+
+function Ui.button(parent, opts)
+	local t = Config.Theme
+	local primary = (opts.variant or "primary") == "primary"
+	local base = primary and t.Accent or t.Surface
+	local hover = primary and t.AccentHover or t.SurfaceHover
+	local press = primary and t.AccentPress or t.SurfacePress
+	local borderBase = primary and t.Accent or t.Border
+	local textColor = primary and t.AccentText or t.TextPrimary
+
+	local btn = Util.create("TextButton", {
+		Name = opts.name or "Button",
+		BackgroundColor3 = base,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "",
+		Size = opts.size or UDim2.new(1, 0, 0, 42),
+		Position = opts.position or UDim2.new(0, 0, 0, 0),
+		AnchorPoint = opts.anchor or Vector2.new(0, 0),
+		Visible = opts.visible ~= false,
+		Parent = parent,
+	})
+	Util.corner(btn, 10)
+	local stroke = Util.stroke(btn, borderBase, 1, primary and 1 or 0)
+
+	local text = Util.create("TextLabel", {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 1, 0),
+		Font = Config.Fonts.Medium,
+		Text = opts.text or "",
+		TextColor3 = textColor,
+		TextSize = opts.textSize or 14,
+		ZIndex = 2,
+		Parent = btn,
+	})
+
+	btn.MouseEnter:Connect(function() Util.tween(btn, Config.Timing.Hover, { BackgroundColor3 = hover }) end)
+	btn.MouseLeave:Connect(function() Util.tween(btn, Config.Timing.Hover, { BackgroundColor3 = base }) end)
+	btn.MouseButton1Down:Connect(function() Util.tween(btn, Config.Timing.Press, { BackgroundColor3 = press }) end)
+	btn.MouseButton1Up:Connect(function() Util.tween(btn, 0.12, { BackgroundColor3 = hover }) end)
+	if opts.onClick then btn.MouseButton1Click:Connect(opts.onClick) end
+	attachRipple(btn, primary and Color3.new(0, 0, 0) or Config.Theme.Ripple)
+
+	local controller = {
+		element = btn,
+		setFocusVisual = function(focused)
+			if focused then
+				Util.tween(stroke, Config.Timing.Focus, {
+					Color = t.Focus,
+					Thickness = Config.Accessibility.FocusThickness,
+				})
+			else
+				Util.tween(stroke, Config.Timing.Focus, {
+					Color = borderBase,
+					Thickness = 1,
+				})
+			end
+		end,
+		activate = function()
+			if opts.onClick then opts.onClick() end
+		end,
+	}
+
+	return btn, text, controller
+end
+
+function Ui.textbox(parent, opts)
+	local t = Config.Theme
+	local box = Util.create("TextBox", {
+		BackgroundColor3 = t.Surface,
+		BorderSizePixel = 0,
+		Text = opts.text or "",
+		PlaceholderText = opts.placeholder or "",
+		PlaceholderColor3 = t.TextMuted,
+		ClearTextOnFocus = false,
+		Font = Config.Fonts.Body,
+		TextSize = 14,
+		TextColor3 = t.TextPrimary,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = opts.size or UDim2.new(1, 0, 0, 42),
+		Position = opts.position or UDim2.new(0, 0, 0, 0),
+		Parent = parent,
+	})
+	Util.corner(box, 10)
+	local stroke = Util.stroke(box, t.Border, 1)
+	Util.padding(box, 0, 12, 0, 12)
+
+	local focusState = { tab = false, editing = false }
+	local function refreshVisual()
+		local active = focusState.tab or focusState.editing
+		if active then
+			Util.tween(box, Config.Timing.Focus, { BackgroundColor3 = t.SurfaceHover })
+			Util.tween(stroke, Config.Timing.Focus, { Color = t.BorderFocus })
+		else
+			Util.tween(box, Config.Timing.Focus, { BackgroundColor3 = t.Surface })
+			Util.tween(stroke, Config.Timing.Focus, { Color = t.Border })
+		end
+	end
+
+	box.Focused:Connect(function() focusState.editing = true; refreshVisual() end)
+	box.FocusLost:Connect(function() focusState.editing = false; refreshVisual() end)
+
+	local controller = {
+		element = box,
+		setFocusVisual = function(focused)
+			focusState.tab = focused
+			refreshVisual()
+			if focused then
+				pcall(function() box:CaptureFocus() end)
+			else
+				pcall(function() box:ReleaseFocus() end)
+			end
+		end,
+		activate = function()
+			pcall(function() box:CaptureFocus() end)
+		end,
+	}
+
+	return box, controller
+end
+
+function Ui.toggle(parent, opts)
+	local t = Config.Theme
+	local state = { on = opts.value == true }
+
+	local track = Util.create("TextButton", {
+		Name = "Toggle",
+		BackgroundColor3 = state.on and t.TrackOn or t.Track,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "",
+		Size = UDim2.new(0, 48, 0, 28),
+		Position = opts.position or UDim2.new(0, 0, 0, 0),
+		AnchorPoint = opts.anchor or Vector2.new(0, 0),
+		Parent = parent,
+	})
+	Util.corner(track, 14)
+	local stroke = Util.stroke(track, state.on and t.TrackOn or t.Track, 1, 1)
+
+	local knob = Util.create("Frame", {
+		BackgroundColor3 = state.on and t.TrackOnKnob or t.TrackKnob,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0, 20, 0, 20),
+		Position = state.on and UDim2.new(1, -24, 0.5, -10) or UDim2.new(0, 4, 0.5, -10),
+		ZIndex = 2,
+		Parent = track,
+	})
+	Util.corner(knob, 10)
+
+	local function render(animate)
+		local trackColor = state.on and t.TrackOn or t.Track
+		local knobColor = state.on and t.TrackOnKnob or t.TrackKnob
+		local knobPos = state.on and UDim2.new(1, -24, 0.5, -10) or UDim2.new(0, 4, 0.5, -10)
+		if animate then
+			local info = Util.tweenInfo(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			TweenService:Create(track, info, { BackgroundColor3 = trackColor }):Play()
+			TweenService:Create(knob, info, { BackgroundColor3 = knobColor, Position = knobPos }):Play()
+		else
+			track.BackgroundColor3 = trackColor
+			knob.BackgroundColor3 = knobColor
+			knob.Position = knobPos
+		end
+	end
+
+	local function toggle()
+		state.on = not state.on
+		render(true)
+		if opts.onChanged then opts.onChanged(state.on) end
+	end
+
+	track.MouseButton1Click:Connect(toggle)
+
+	local controller = {
+		element = track,
+		setFocusVisual = function(focused)
+			if focused then
+				Util.tween(stroke, Config.Timing.Focus, {
+					Color = t.Focus,
+					Thickness = Config.Accessibility.FocusThickness,
+					Transparency = 0,
+				})
+			else
+				Util.tween(stroke, Config.Timing.Focus, {
+					Color = t.Track,
+					Thickness = 1,
+					Transparency = 1,
+				})
+			end
+		end,
+		activate = toggle,
+	}
+
+	return track, state, render, controller
+end
+
+function Ui.loadingBar(parent, opts)
+	local t = Config.Theme
+	local track = Util.create("Frame", {
+		BackgroundColor3 = t.Track,
+		BorderSizePixel = 0,
+		Size = opts.size or UDim2.new(1, -48, 0, 4),
+		Position = opts.position or UDim2.new(0.5, 0, 0, 100),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		ClipsDescendants = true,
+		Parent = parent,
+	})
+	Util.corner(track, 2)
+
+	local fill = Util.create("Frame", {
+		BackgroundColor3 = t.Accent,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0, 0, 1, 0),
+		Parent = track,
+	})
+	Util.corner(fill, 2)
+
+	local percentLabel = nil
+	if opts.showPercent then
+		percentLabel = Ui.label(parent, {
+			text = "0%",
+			size = UDim2.new(1, 0, 0, 14),
+			position = UDim2.new(0, 0, 0, 116),
+			textSize = 11,
+			color = t.TextMuted,
+			xAlign = Enum.TextXAlignment.Center,
+			font = Config.Fonts.Mono,
+		})
+	end
+
+	task.spawn(function()
+		while track.Parent do
+			if percentLabel and percentLabel.Parent then
+				percentLabel.Text = math.floor(fill.Size.X.Scale * 100 + 0.5) .. "%"
+			end
+			task.wait(0.05)
+		end
+	end)
+
+	local function setProgress(target, duration, isError)
+		target = math.clamp(target, 0, 1)
+		fill.BackgroundColor3 = isError and t.Error or t.Accent
+		local info = Util.tweenInfo(duration or 0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		TweenService:Create(fill, info, { Size = UDim2.new(target, 0, 1, 0) }):Play()
+	end
+
+	return track, setProgress, fill, percentLabel
+end
+
+--============================================================================
+-- Module: FocusManager
+--============================================================================
+local FocusManager = {}
+FocusManager.__index = FocusManager
+
+function FocusManager.new()
+	return setmetatable({ items = {}, index = 0, visible = false }, FocusManager)
+end
+
+function FocusManager:clear()
+	for _, item in ipairs(self.items) do
+		if item.controller and item.controller.setFocusVisual then
+			pcall(item.controller.setFocusVisual, false)
+		end
+	end
+	self.items = {}
+	self.index = 0
+end
+
+function FocusManager:register(entry) table.insert(self.items, entry) end
+
+function FocusManager:setVisible(v)
+	if self.visible == v then return end
+	self.visible = v
+	self:_refresh()
+end
+
+function FocusManager:_refresh()
+	for i, item in ipairs(self.items) do
+		local focused = self.visible and i == self.index
+		if item.controller and item.controller.setFocusVisual then
+			pcall(item.controller.setFocusVisual, focused)
+		end
+	end
+end
+
+function FocusManager:focus(index)
+	if #self.items == 0 then return end
+	self.index = ((index - 1) % #self.items) + 1
+	self:_refresh()
+end
+
+function FocusManager:next() self:focus(self.index + 1) end
+function FocusManager:prev() self:focus(self.index - 1) end
+
+function FocusManager:activate()
+	local item = self.items[self.index]
+	if not item then return end
+	if item.onActivate then
+		pcall(item.onActivate)
+	elseif item.controller and item.controller.activate then
+		pcall(item.controller.activate)
+	end
+end
+
+--============================================================================
+-- Module: App
+--============================================================================
+local App = {}
+App.__index = App
+
+function App.new(viewport, connections)
+	return setmetatable({
+		viewport = viewport,
+		connections = connections,
+		screens = {},
+		current = nil,
+		destroyed = false,
+	}, App)
+end
+
+function App:add(id, frame, onShown)
+	frame.Visible = false
+	self.screens[id] = { frame = frame, onShown = onShown }
+end
+
+function App:mount(id)
+	local target = self.screens[id]
+	if not target then return end
+	target.frame.Visible = true
+	target.frame.Position = UDim2.new(0, 0, 0, 0)
+	self.current = target
+	if target.onShown then task.spawn(function() pcall(target.onShown) end) end
+end
+
+function App:show(id, direction)
+	if self.destroyed then return end
+	local target = self.screens[id]
+	if not target then return end
+	if self.current and self.current.frame == target.frame then return end
+	direction = direction or 1
+
+	local incoming = target.frame
+	incoming.Visible = true
+
+	if Config.Accessibility.ReducedMotion then
+		incoming.Position = UDim2.new(0, 0, 0, 0)
+		if self.current then self.current.frame.Position = UDim2.new(-direction, 0, 0, 0) end
+	else
+		incoming.Position = UDim2.new(direction, 0, 0, 0)
+		if self.current then
+			Util.tween(self.current.frame, Config.Timing.Slide,
+				{ Position = UDim2.new(-direction, 0, 0, 0) }, Enum.EasingStyle.Quart)
+		end
+		Util.tween(incoming, Config.Timing.Slide,
+			{ Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quart)
+	end
+
+	self.current = target
+	if target.onShown then task.spawn(function() pcall(target.onShown) end) end
+end
+
+function App:destroy()
+	if self.destroyed then return end
+	self.destroyed = true
+	ENV.__obnoxiaLoaderGui = nil
+	if self.connections then self.connections:clear() end
+
+	local gui = self.gui
+	if not gui or not gui.Parent then return end
+
+	if Config.Accessibility.ReducedMotion then
+		if gui.Parent then gui:Destroy() end
+		return
+	end
+
+	local finished = false
+	local function finish()
+		if finished then return end
+		finished = true
+		if gui.Parent then gui:Destroy() end
+	end
+	if self.root then
+		local tw = Util.tween(self.root, 0.22, { GroupTransparency = 1 })
+		tw.Completed:Connect(finish)
+	end
+	if self.uiScale and self.baseScale then
+		Util.tween(self.uiScale, 0.22, { Scale = self.baseScale * 0.96 })
+	end
+	task.delay(0.4, finish)
+end
+
+--============================================================================
+-- Gui helpers
+--============================================================================
+local function getGuiParent()
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then return hui end
+	end
+	if LocalPlayer then
+		local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if pg then return pg end
+	end
+	local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+	if ok then return cg end
+	return nil
+end
+
+local function computeScale(viewportSize)
+	local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	local minScale = isMobile and 0.5 or 0.62
+	local sx = viewportSize.X / 1100
+	local sy = viewportSize.Y / 760
+	return math.clamp(math.min(sx, sy), minScale, 1)
+end
+
+--============================================================================
+-- Gui construction
+--============================================================================
+local function buildUi(ctx, connections)
+	local t = Config.Theme
+	local appStore = ctx.store
+
+	local gui = Util.create("ScreenGui", {
+		Name = "obnoxia",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = 10000,
+	})
+	local parent = getGuiParent()
+	if not parent then gui:Destroy(); return nil end
+	gui.Parent = parent
+
+	local root = Util.create("CanvasGroup", {
+		Name = "Root",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 1, 0),
+		GroupTransparency = 1,
+		Parent = gui,
+	})
+
+	local backdrop = Util.create("Frame", {
+		Name = "Backdrop",
+		BackgroundColor3 = t.Backdrop,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 1, 0),
+		Parent = root,
+	})
+
+	local card = Util.create("Frame", {
+		Name = "Card",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.new(0, 440, 0, 300),
+		BackgroundColor3 = t.Card,
+		BorderSizePixel = 0,
+		Parent = backdrop,
+	})
+	Util.corner(card, 16)
+	Util.stroke(card, t.Border, 1)
+
+	local camera = workspace.CurrentCamera
+	local initialViewport = camera and camera.ViewportSize or Vector2.new(1920, 1080)
+	local baseScale = computeScale(initialViewport)
+	local uiScale = Util.create("UIScale", { Scale = baseScale * 0.96, Parent = card })
+
+	local app = App.new(nil, connections)
+	app.gui = gui
+	app.root = root
+	app.card = card
+	app.backdrop = backdrop
+	app.uiScale = uiScale
+	app.baseScale = baseScale
+
+	if camera then
+		local lastSize = initialViewport
+		connections:add(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			if app.destroyed then return end
+			local now = camera.ViewportSize
+			if math.abs(now.X - lastSize.X) < 1 and math.abs(now.Y - lastSize.Y) < 1 then return end
+			lastSize = now
+			local newBase = computeScale(now)
+			app.baseScale = newBase
+			if not Config.Accessibility.ReducedMotion then
+				Util.tween(uiScale, 0.25, { Scale = newBase }, Enum.EasingStyle.Quart)
+			else
+				uiScale.Scale = newBase
+			end
+		end))
+	end
+
+	-- Header
+	local header = Util.create("Frame", {
+		Name = "Header", BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 46), Parent = card,
+	})
+	Ui.label(header, {
+		text = Config.Brand, size = UDim2.new(0, 160, 1, 0),
+		position = UDim2.new(0, 22, 0, 0),
+		font = Config.Fonts.Medium, textSize = 13, color = t.TextSecondary,
+	})
+	local chip = Util.create("Frame", {
+		Name = "VersionTag",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -22, 0.5, 0),
+		Size = UDim2.new(0, 62, 0, 20),
+		BackgroundColor3 = t.Surface, BorderSizePixel = 0, Parent = header,
+	})
+	Util.corner(chip, 6)
+	Util.stroke(chip, t.Border, 1)
+	Ui.label(chip, {
+		text = Config.VersionTag, size = UDim2.new(1, 0, 1, 0),
+		font = Config.Fonts.Medium, textSize = 10, color = t.TextSecondary,
+		xAlign = Enum.TextXAlignment.Center,
+	})
+
+	Util.create("Frame", {
+		Name = "Divider", BackgroundColor3 = t.Border, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 0, 45), Parent = card,
+	})
+
+	local viewport = Util.create("Frame", {
+		Name = "Viewport", BackgroundTransparency = 1, ClipsDescendants = true,
+		Position = UDim2.new(0, 0, 0, 46), Size = UDim2.new(1, 0, 1, -46), Parent = card,
+	})
+	app.viewport = viewport
+
+	local focusManager = FocusManager.new()
+	app.focusManager = focusManager
+
+	local function newScreen()
+		return Util.create("Frame", {
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 1, 0),
+			Position = UDim2.new(0, 0, 0, 0), Parent = viewport,
+		})
+	end
+
+	local function bindFocus(entries, defaultIndex)
+		focusManager:clear()
+		for _, entry in ipairs(entries) do focusManager:register(entry) end
+		if #entries > 0 then focusManager:focus(defaultIndex or 1) end
+	end
+
+	-- Screen 1 — Welcome
+	local welcome = newScreen()
+	local welcomeSub = Ui.label(welcome, {
+		text = "Welcome to",
+		position = UDim2.new(0.5, 0, 0, 84), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, 0, 0, 16), textSize = 13, color = t.TextSecondary,
+		xAlign = Enum.TextXAlignment.Center, transparency = 1,
+	})
+	local welcomeTitle = Ui.label(welcome, {
+		text = Config.Brand,
+		position = UDim2.new(0.5, 0, 0, 114), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, 0, 0, 40), font = Config.Fonts.Title,
+		textSize = 30, color = t.TextPrimary, xAlign = Enum.TextXAlignment.Center, transparency = 1,
+	})
+	local welcomeHint = Ui.label(welcome, {
+		text = "Click anywhere to continue",
+		position = UDim2.new(0.5, 0, 1, -34), anchor = Vector2.new(0.5, 1),
+		size = UDim2.new(1, 0, 0, 14), textSize = 12, color = t.TextMuted,
+		xAlign = Enum.TextXAlignment.Center, transparency = 1,
+	})
+	local welcomeTrack = Util.create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -18),
+		Size = UDim2.new(0, 140, 0, 2), BackgroundColor3 = t.Track,
+		BorderSizePixel = 0, ClipsDescendants = true, Parent = welcome,
+	})
+	Util.corner(welcomeTrack, 1)
+	local welcomeFill = Util.create("Frame", {
+		Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = t.Accent,
+		BorderSizePixel = 0, Parent = welcomeTrack,
+	})
+	Util.corner(welcomeFill, 1)
+
+	-- Screen 2 — Setup
+	local setup = newScreen()
+	Ui.label(setup, {
+		text = "Let's get to know you.",
+		size = UDim2.new(1, -48, 0, 28), position = UDim2.new(0, 24, 0, 22),
+		font = Config.Fonts.Title, textSize = 20, color = t.TextPrimary,
+	})
+	Ui.label(setup, {
+		text = "Enter your name:",
+		size = UDim2.new(1, -48, 0, 16), position = UDim2.new(0, 24, 0, 60),
+		textSize = 13, color = t.TextSecondary,
+	})
+	local nameBox, nameCtrl = Ui.textbox(setup, {
+		size = UDim2.new(1, -48, 0, 42), position = UDim2.new(0, 24, 0, 80),
+		placeholder = "e.g. nova", text = ctx.settings.name or "",
+	})
+	local hintRow = Util.create("Frame", {
+		BackgroundTransparency = 1, Size = UDim2.new(1, -48, 0, 14),
+		Position = UDim2.new(0, 24, 0, 126), Parent = setup,
+	})
+	local hint = Ui.label(hintRow, {
+		text = " ", size = UDim2.new(0.7, 0, 1, 0), textSize = 11, color = t.TextMuted,
+	})
+	local counter = Ui.label(hintRow, {
+		text = string.format("%d/%d", #Util.sanitizeName(ctx.settings.name or ""), Config.NameRule.Max),
+		size = UDim2.new(0.3, 0, 1, 0), textSize = 11, color = t.TextMuted,
+		xAlign = Enum.TextXAlignment.Right, font = Config.Fonts.Mono,
+	})
+	Ui.label(setup, {
+		text = "Streamer mode?",
+		size = UDim2.new(1, -120, 0, 26), position = UDim2.new(0, 24, 0, 152),
+		textSize = 14, color = t.TextPrimary,
+	})
+	Ui.label(setup, {
+		text = "Hides your name in the console.",
+		size = UDim2.new(1, -120, 0, 14), position = UDim2.new(0, 24, 0, 176),
+		textSize = 10, color = t.TextMuted,
+	})
+	local streamerToggle, streamerState, _, streamerCtrl = Ui.toggle(setup, {
+		position = UDim2.new(1, -24, 0, 152), anchor = Vector2.new(1, 0),
+		value = ctx.settings.streamer == true,
+	})
+	local continueBtn, continueText, continueCtrl = Ui.button(setup, {
+		text = "CONTINUE",
+		size = UDim2.new(1, -48, 0, 42), position = UDim2.new(0, 24, 1, -58),
+	})
+
+	-- Screen 3 — Greeting
+	local greeting = newScreen()
+	local greetingLabel = Ui.label(greeting, {
+		text = "Okay.",
+		position = UDim2.new(0.5, 0, 0.5, 0), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, -48, 0, 44), font = Config.Fonts.Title,
+		textSize = 26, color = t.TextPrimary, xAlign = Enum.TextXAlignment.Center,
+		truncate = Enum.TextTruncate.AtEnd, transparency = 1,
+	})
+	local greetingCheck = Util.create("TextLabel", {
+		Text = "✓", TextSize = 32, Font = Enum.Font.GothamBold,
+		TextColor3 = t.Success, BackgroundTransparency = 1,
+		Size = UDim2.new(0, 48, 0, 48), Position = UDim2.new(0.5, 0, 0.35, 0),
+		AnchorPoint = Vector2.new(0.5, 0.5), TextTransparency = 1, Parent = greeting,
+	})
+
+	-- Screen 4 — Confirm
+	local confirm = newScreen()
+	Ui.label(confirm, {
+		text = "EXPERIENCE DETECTED",
+		position = UDim2.new(0.5, 0, 0, 34), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, 0, 0, 14), font = Config.Fonts.Medium,
+		textSize = 10, color = t.TextMuted, xAlign = Enum.TextXAlignment.Center,
+	})
+	local gameLabel = Ui.label(confirm, {
+		text = "Detecting…",
+		position = UDim2.new(0.5, 0, 0, 66), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, -56, 0, 34), font = Config.Fonts.Title,
+		textSize = 21, color = t.TextPrimary, xAlign = Enum.TextXAlignment.Center,
+		truncate = Enum.TextTruncate.AtEnd,
+	})
+	Ui.label(confirm, {
+		text = "Is this right?",
+		position = UDim2.new(0.5, 0, 0, 102), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, 0, 0, 18), textSize = 14,
+		color = t.TextSecondary, xAlign = Enum.TextXAlignment.Center,
+	})
+	local confirmHint = Ui.label(confirm, {
+		text = "The universal build will run for this experience.",
+		position = UDim2.new(0.5, 0, 0, 130), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, -48, 0, 16), textSize = 12,
+		color = t.TextMuted, xAlign = Enum.TextXAlignment.Center,
+	})
+	local actionRow = Util.create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 24, 1, -70), Size = UDim2.new(1, -48, 0, 44),
+		Parent = confirm,
+	})
+	Util.create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 10), Parent = actionRow,
+	})
+
+	local exitBtn, exitText, exitCtrl = Ui.button(actionRow, {
+		text = "EXIT", variant = "secondary",
+		size = UDim2.new(0.5, -5, 1, 0),
+		onClick = function() app:destroy() end,
+	})
+	local loadBtn, loadText, loadCtrl = Ui.button(actionRow, {
+		text = "LOAD", variant = "primary",
+		size = UDim2.new(0.5, -5, 1, 0),
+		onClick = function() app:show("loading", 1) end,
+	})
+
+	-- Screen 5 — Loading
+	local loading = newScreen()
+	local statusLabel = Ui.label(loading, {
+		text = "Preparing…",
+		position = UDim2.new(0.5, 0, 0, 72), anchor = Vector2.new(0.5, 0.5),
+		size = UDim2.new(1, -48, 0, 18), textSize = 14,
+		color = t.TextPrimary, xAlign = Enum.TextXAlignment.Center,
+	})
+	local loadingBar, setProgress = Ui.loadingBar(loading, {
+		position = UDim2.new(0.5, 0, 0, 100), showPercent = true,
+	})
+	local resultLabel = Ui.label(loading, {
+		text = "",
+		position = UDim2.new(0.5, 0, 0, 138), anchor = Vector2.new(0.5, 0),
+		size = UDim2.new(1, -56, 0, 40), textSize = 12,
+		color = t.TextSecondary, xAlign = Enum.TextXAlignment.Center,
+		yAlign = Enum.TextYAlignment.Top, wrapped = true,
+	})
+	local closeBtn, closeText, closeCtrl = Ui.button(loading, {
+		text = "CLOSE", variant = "primary",
+		size = UDim2.new(1, -48, 0, 42),
+		position = UDim2.new(0, 24, 1, -58), visible = false,
+		onClick = function() app:destroy() end,
+	})
+
+	-- Flow handlers
+	local advancedFromWelcome = false
+	local welcomeConn
+
+	local function advanceFromWelcome()
+		if advancedFromWelcome or app.destroyed then return end
+		advancedFromWelcome = true
+		if welcomeConn then pcall(function() welcomeConn:Disconnect() end); welcomeConn = nil end
+		app:show("setup", 1)
+	end
+
+	local function validateName(raw)
+		local name = Util.sanitizeName(raw)
+		if #name < Config.NameRule.Min then return nil, "Please enter your name." end
+		if #name > Config.NameRule.Max then name = name:sub(1, Config.NameRule.Max) end
+		return name
+	end
+
+	local function updateCounter()
+		local len = #Util.sanitizeName(nameBox.Text)
+		counter.Text = string.format("%d/%d", len, Config.NameRule.Max)
+		counter.TextColor3 = (len > Config.NameRule.Max) and t.Warning or t.TextMuted
+	end
+
+	local function onSubmitName()
+		local name, err = validateName(nameBox.Text)
+		if not name then
+			hint.Text = err
+			hint.TextColor3 = t.Error
+			return
+		end
+		ctx.settings.name = name
+		ctx.settings.streamer = streamerState.on
+		appStore:patch({ name = name, streamer = streamerState.on })
+		Persistence.save(ctx.settings)
+		greetingLabel.Text = ctx.settings.streamer and "Okay." or ("Okay, " .. name .. ".")
+		app:show("greeting", 1)
+	end
+	continueCtrl.activate = onSubmitName
+
+	local function screenWelcome()
+		task.delay(0.02, function() Util.tween(welcomeSub, 0.4, { TextTransparency = 0 }) end)
+		task.delay(0.10, function() Util.tween(welcomeTitle, 0.5, { TextTransparency = 0 }) end)
+		task.delay(0.20, function() Util.tween(welcomeHint, 0.4, { TextTransparency = 0 }) end)
+		welcomeFill.Size = UDim2.new(0, 0, 1, 0)
+		Util.tween(welcomeFill, Config.Timing.Welcome, { Size = UDim2.new(1, 0, 1, 0) }, Enum.EasingStyle.Linear)
+		if welcomeConn then pcall(function() welcomeConn:Disconnect() end) end
+		welcomeConn = UserInputService.InputBegan:Connect(function(input, processed)
+			if processed then return end
+			local it = input.UserInputType
+			if it == Enum.UserInputType.MouseButton1
+				or it == Enum.UserInputType.Touch
+				or it == Enum.UserInputType.Keyboard then
+				advanceFromWelcome()
+			end
+		end)
+		connections:add(welcomeConn)
+		task.delay(Config.Timing.Welcome, advanceFromWelcome)
+	end
+
+	local function screenSetup()
+		updateCounter()
+		bindFocus({
+			{ controller = nameCtrl },
+			{ controller = streamerCtrl },
+			{ controller = continueCtrl },
+		}, 1)
+	end
+
+	local function screenGreeting()
+		Util.tween(greetingLabel, 0.35, { TextTransparency = 0 })
+		task.delay(0.15, function()
+			if app.destroyed then return end
+			local info = Util.tweenInfo(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			TweenService:Create(greetingCheck, info, { TextTransparency = 0 }):Play()
+		end)
+		task.delay(Config.Timing.Greeting, function()
+			if not app.destroyed then app:show("confirm", 1) end
+		end)
+	end
+
+	local function screenConfirm()
+		bindFocus({
+			{ controller = exitCtrl },
+			{ controller = loadCtrl },
+		}, 2)
+
+		local deadline = os.clock() + Config.Detection.Timeout
+		while not ctx.gameReady and os.clock() < deadline do
+			task.wait(0.05)
+			if app.destroyed then return end
+		end
+		if app.destroyed then return end
+		gameLabel.Text = (ctx.game and ctx.game.name) or "Unknown experience"
+		ctx.resolved = GameDetector.resolve(ctx)
+		if ctx.resolved and ctx.resolved.name then
+			confirmHint.Text = string.format("Running the %s loader.", ctx.resolved.name)
+		else
+			confirmHint.Text = "The universal build will run for this experience."
+		end
+	end
+
+	local function screenLoading()
+		bindFocus({ { controller = closeCtrl } }, 1)
+
+		local startedAt = os.clock()
+		setProgress(0.02, 0.2)
+
+		statusLabel.Text = "Preparing environment…"
+		statusLabel.TextColor3 = t.TextPrimary
+		task.wait(0.4); if app.destroyed then return end
+
+		setProgress(0.35, 0.45)
+		statusLabel.Text = "Loading universal script…"
+		task.wait(0.5); if app.destroyed then return end
+
+		setProgress(0.65, 0.35)
+		statusLabel.Text = "Initializing runtime…"
+
+		local runResult, runErr, runDone = nil, nil, false
+		task.spawn(function()
+			local ok, result = pcall(Universal.run, {
+				name = ctx.settings.name,
+				streamer = ctx.settings.streamer,
+				game = ctx.game,
+			})
+			if ok then runResult = result else runErr = result end
+			runDone = true
+		end)
+
+		local runDeadline = os.clock() + 10
+		while not runDone and os.clock() < runDeadline do
+			task.wait(0.05)
+			if app.destroyed then return end
+		end
+		if not runDone then runErr = "Universal script timed out." end
+
+		local elapsed = os.clock() - startedAt
+		if elapsed < Config.Timing.LoadingMin then
+			task.wait(Config.Timing.LoadingMin - elapsed)
+		end
+		if app.destroyed then return end
+
+		if runDone and not runErr then
+			setProgress(1, 0.3)
+			statusLabel.Text = "Ready"
+			statusLabel.TextColor3 = t.Success
+			resultLabel.Text = (type(runResult) == "table" and runResult.summary)
+				or "Universal environment ready."
+			resultLabel.TextColor3 = t.TextSecondary
+		else
+			setProgress(1, 0.3, true)
+			statusLabel.Text = "Something went wrong"
+			statusLabel.TextColor3 = t.Error
+			resultLabel.Text = tostring(runErr or "Unknown error")
+			resultLabel.TextColor3 = t.Error
+		end
+
+		closeBtn.Visible = true
+		closeBtn.BackgroundTransparency = 1
+		closeText.TextTransparency = 1
+		Util.tween(closeBtn, 0.25, { BackgroundTransparency = 0 })
+		Util.tween(closeText, 0.25, { TextTransparency = 0 })
+
+		bindFocus({ { controller = closeCtrl } }, 1)
+	end
+
+	app:add("welcome", welcome, screenWelcome)
+	app:add("setup", setup, screenSetup)
+	app:add("greeting", greeting, screenGreeting)
+	app:add("confirm", confirm, screenConfirm)
+	app:add("loading", loading, screenLoading)
+
+	nameBox:GetPropertyChangedSignal("Text"):Connect(function()
+		hint.Text = " "
+		hint.TextColor3 = t.TextMuted
+		updateCounter()
+	end)
+
+	nameBox.FocusLost:Connect(function(enterPressed)
+		if enterPressed then onSubmitName() end
+	end)
+
+	continueBtn.MouseButton1Click:Connect(onSubmitName)
+
+	connections:add(UserInputService.InputBegan:Connect(function(input, processed)
+		if app.destroyed then return end
+
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			focusManager:setVisible(true)
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			focusManager:setVisible(false)
+		end
+
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			local code = input.KeyCode
+			if code == Enum.KeyCode.Escape then app:destroy(); return end
+			if code == Enum.KeyCode.Tab then
+				local focused = UserInputService:GetFocusedTextBox()
+				if focused then pcall(function() focused:ReleaseFocus() end) end
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+					or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
+					focusManager:prev()
+				else
+					focusManager:next()
+				end
+				return
+			end
+		end
+
+		if processed then return end
+
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			local code = input.KeyCode
+			if code == Enum.KeyCode.Return or code == Enum.KeyCode.KeypadEnter then
+				if not UserInputService:GetFocusedTextBox() then
+					focusManager:activate()
+				end
+			end
+		end
+	end))
+
+	return {
+		gui = gui, app = app, card = card, backdrop = backdrop,
+		uiScale = uiScale, baseScale = baseScale, appStore = appStore,
+	}
+end
+
+--============================================================================
+-- Boot
+--============================================================================
+local function main()
+	if ENV.__obnoxiaLoaderGui and ENV.__obnoxiaLoaderGui.Parent then
+		pcall(function() ENV.__obnoxiaLoaderGui:Destroy() end)
+	end
+
+	local connections = Util.makeConnectionBag()
+
+	local ctx = {
+		settings = Persistence.load(),
+		game = nil,
+		gameReady = false,
+		resolved = nil,
+		store = Store.new({
+			screen = "welcome",
+			name = "",
+			streamer = false,
+			gameReady = false,
+		}),
+	}
+
+	local built = buildUi(ctx, connections)
+	if not built then connections:clear(); return end
+	ENV.__obnoxiaLoaderGui = built.gui
+
+	task.spawn(function()
+		local ok, detected = pcall(GameDetector.detect)
+		ctx.game = (ok and type(detected) == "table") and detected or {
+			placeId = game.PlaceId,
+			universeId = game.GameId,
+			name = "Unknown experience",
+			resolved = false,
+		}
+		ctx.gameReady = true
+		ctx.store:set("gameReady", true)
+	end)
+
+	if Config.Accessibility.ReducedMotion then
+		built.app.root.GroupTransparency = 0
+		built.uiScale.Scale = built.baseScale
+	else
+		Util.tween(built.app.root, 0.35, { GroupTransparency = 0 })
+		Util.tween(built.uiScale, Config.Timing.Card, { Scale = built.baseScale }, Enum.EasingStyle.Quart)
+	end
+
+	built.app:mount("welcome")
+end
+
+local ok, err = pcall(main)
+if not ok then
+	warn("[obnoxia] failed to boot:", err)
+end
